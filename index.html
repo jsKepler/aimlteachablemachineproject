@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Hand Sign Classifier</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <!-- TensorFlow.js and Teachable Machine image library -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.4/dist/teachablemachine-image.min.js"></script>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #111;
+            color: #f5f5f5;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .container {
+            width: 95%;
+            max-width: 900px;
+            background-color: #1c1c1c;
+            border-radius: 16px;
+            padding: 20px 24px;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+            display: grid;
+            grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+            gap: 18px;
+        }
+
+        @media (max-width: 800px) {
+            .container {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        h1 {
+            margin-top: 0;
+            font-size: 26px;
+            margin-bottom: 4px;
+        }
+
+        .subtitle {
+            font-size: 14px;
+            color: #bbbbbb;
+            margin-bottom: 12px;
+        }
+
+        #webcam-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background-color: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            min-height: 230px;
+        }
+
+        #webcam-container canvas {
+            border-radius: 12px;
+        }
+
+        #controls {
+            margin-top: 10px;
+            display: flex;
+            gap: 10px;
+        }
+
+        button {
+            cursor: pointer;
+            border: none;
+            border-radius: 999px;
+            padding: 10px 16px;
+            font-size: 14px;
+            background-color: #2563eb;
+            color: white;
+        }
+
+        button.secondary {
+            background-color: #374151;
+        }
+
+        button:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+
+        #prediction-block {
+            border-radius: 12px;
+            padding: 14px 16px;
+            background-color: #111827;
+        }
+
+        .current-prediction-label {
+            font-size: 13px;
+            color: #9ca3af;
+            margin-bottom: 4px;
+        }
+
+        #currentPrediction {
+            font-size: 22px;
+            font-weight: bold;
+            margin-bottom: 8px;
+        }
+
+        #confidence {
+            font-size: 13px;
+            color: #9ca3af;
+        }
+
+        #reaction {
+            margin-top: 12px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            min-height: 48px;
+            display: flex;
+            align-items: center;
+            font-size: 18px;
+            font-weight: bold;
+        }
+
+        .reaction-ok {
+            background-color: rgba(34, 197, 94, 0.15);
+            border: 1px solid #22c55e;
+        }
+
+        .reaction-thumbs {
+            background-color: rgba(59, 130, 246, 0.15);
+            border: 1px solid #3b82f6;
+        }
+
+        .reaction-two {
+            background-color: rgba(244, 114, 182, 0.15);
+            border: 1px solid #f472b6;
+        }
+
+        .reaction-unknown {
+            background-color: rgba(75, 85, 99, 0.2);
+            border: 1px solid #4b5563;
+        }
+
+        #label-container {
+            margin-top: 14px;
+            font-size: 13px;
+        }
+
+        .label-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 4px 0;
+        }
+
+        .label-name {
+            color: #e5e7eb;
+        }
+
+        .label-prob {
+            color: #9ca3af;
+        }
+
+        .tag {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 9px;
+            border-radius: 999px;
+            font-size: 11px;
+            background-color: #111827;
+            color: #9ca3af;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Left side: webcam + controls -->
+        <div>
+            <h1>Hand Sign Classifier</h1>
+            <div class="subtitle">
+                Model trained on: <span class="tag">OK • Thumbs Up • Two</span>
+            </div>
+
+            <div id="webcam-container"></div>
+
+            <div id="controls">
+                <button id="startButton" onclick="init()">Start Camera & Model</button>
+                <button id="stopButton" class="secondary" onclick="stopPrediction()" disabled>
+                    Stop
+                </button>
+            </div>
+        </div>
+
+        <!-- Right side: prediction + reaction -->
+        <div>
+            <div id="prediction-block">
+                <div class="current-prediction-label">Current prediction</div>
+                <div id="currentPrediction">None yet</div>
+                <div id="confidence">Confidence: –</div>
+                <div id="reaction" class="reaction-unknown">
+                    Show a hand sign to the camera.
+                </div>
+                <div id="label-container"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 1. Put your Teachable Machine model URL here
+        // Example: const URL = "https://teachablemachine.withgoogle.com/models/XXXXXXXXX/";
+        const URL = "https://teachablemachine.withgoogle.com/models/Vh6Rhoous/";
+
+        let model, webcam, maxPredictions;
+        let isPredicting = false;
+        let predictionLoopId = null;
+
+        const currentPredictionText = document.getElementById("currentPrediction");
+        const confidenceText = document.getElementById("confidence");
+        const reactionBox = document.getElementById("reaction");
+        const labelContainer = document.getElementById("label-container");
+        const startButton = document.getElementById("startButton");
+        const stopButton = document.getElementById("stopButton");
+
+        async function init() {
+            try {
+                startButton.disabled = true;
+
+                const modelURL = URL + "model.json";
+                const metadataURL = URL + "metadata.json";
+
+                // Load the model
+                model = await tmImage.load(modelURL, metadataURL);
+                maxPredictions = model.getTotalClasses();
+
+                // Setup the webcam
+                const flip = true;
+                webcam = new tmImage.Webcam(300, 300, flip);
+                await webcam.setup();
+                await webcam.play();
+                window.requestAnimationFrame(loop);
+
+                // Add canvas to page
+                document.getElementById("webcam-container").innerHTML = "";
+                document
+                    .getElementById("webcam-container")
+                    .appendChild(webcam.canvas);
+
+                // Create label rows
+                labelContainer.innerHTML = "";
+                for (let i = 0; i < maxPredictions; i++) {
+                    const row = document.createElement("div");
+                    row.className = "label-row";
+
+                    const nameSpan = document.createElement("span");
+                    nameSpan.className = "label-name";
+
+                    const probSpan = document.createElement("span");
+                    probSpan.className = "label-prob";
+
+                    row.appendChild(nameSpan);
+                    row.appendChild(probSpan);
+                    labelContainer.appendChild(row);
+                }
+
+                isPredicting = true;
+                stopButton.disabled = false;
+            } catch (err) {
+                alert("Error initializing model or camera. Check console for details.");
+                console.error(err);
+                startButton.disabled = false;
+            }
+        }
+
+        async function loop() {
+            if (!isPredicting) return;
+
+            webcam.update();
+            await predict();
+
+            predictionLoopId = window.requestAnimationFrame(loop);
+        }
+
+        async function predict() {
+            const prediction = await model.predict(webcam.canvas);
+
+            // Sort by probability, highest first
+            prediction.sort((a, b) => b.probability - a.probability);
+            const top = prediction[0];
+            const topClass = top.className;
+            const topProb = top.probability;
+
+            currentPredictionText.textContent = topClass;
+            confidenceText.textContent =
+                "Confidence: " + (topProb * 100).toFixed(1) + "%";
+
+            // Update full label list
+            for (let i = 0; i < prediction.length; i++) {
+                const row = labelContainer.children[i];
+                const nameSpan = row.children[0];
+                const probSpan = row.children[1];
+
+                nameSpan.textContent = prediction[i].className;
+                probSpan.textContent =
+                    (prediction[i].probability * 100).toFixed(1) + "%";
+            }
+
+            updateReaction(topClass, topProb);
+        }
+
+        function updateReaction(className, prob) {
+            // Reset classes
+            reactionBox.className = "";
+            let text = "";
+            let cls = "";
+
+            // You may need to adjust these strings to match your exact class names in Teachable Machine
+            const normalized = className.trim().toLowerCase();
+
+            if (normalized.includes("ok")) {
+                cls = "reaction-ok";
+                text = prob > 0.7
+                    ? "OK detected, all clear."
+                    : "Maybe OK, hold it closer.";
+            } else if (normalized.includes("thumb")) {
+                cls = "reaction-thumbs";
+                text = prob > 0.7
+                    ? "Thumbs up, nice job."
+                    : "Looks like a thumbs up, but not fully sure.";
+            } else if (
+                normalized.includes("two") ||
+                normalized.includes("peace") ||
+                normalized.includes("v ")
+            ) {
+                cls = "reaction-two";
+                text = prob > 0.7
+                    ? "Two fingers detected, peace."
+                    : "Almost a two sign, try again.";
+            } else {
+                cls = "reaction-unknown";
+                text = "Show OK, thumbs up, or two fingers.";
+            }
+
+            reactionBox.classList.add(cls);
+            reactionBox.textContent = text;
+        }
+
+        async function stopPrediction() {
+            isPredicting = false;
+            stopButton.disabled = true;
+            startButton.disabled = false;
+
+            if (predictionLoopId != null) {
+                window.cancelAnimationFrame(predictionLoopId);
+                predictionLoopId = null;
+            }
+            if (webcam) {
+                await webcam.stop();
+            }
+        }
+    </script>
+</body>
+</html>
